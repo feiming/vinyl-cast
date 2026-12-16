@@ -60,12 +60,29 @@ android {
             }
         }
     }
+    // Release signing comes from the environment (set by CI from GitHub secrets, or exported locally):
+    // RELEASE_KEYSTORE_FILE, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD.
+    // Without them, release APKs are built unsigned.
+    def releaseKeystore = System.getenv('RELEASE_KEYSTORE_FILE')
+    signingConfigs {
+        if (releaseKeystore) {
+            release {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv('RELEASE_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('RELEASE_KEY_ALIAS')
+                keyPassword System.getenv('RELEASE_KEY_PASSWORD')
+            }
+        }
+    }
     buildTypes {
         debug {
             applicationIdSuffix ".debug"
             debuggable true
         }
         release {
+            if (releaseKeystore) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

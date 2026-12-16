@@ -2,7 +2,8 @@ name: Android build
 
 on:
   push:
-    branches: [master, sendspin]
+    branches: [master]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -47,13 +48,31 @@ jobs:
           python -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -r interop/requirements.txt
 
+      # Release signing key from repository secrets. Pull requests don't get secrets, so their
+      # release APK is built unsigned.
+      - name: Decode release key
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        if: env.RELEASE_KEYSTORE_BASE64 != ''
+        run: |
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "RELEASE_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
       # The playstore flavor needs a private google-services.json, so CI builds the github flavor.
       - name: Build APKs, lint and test Sendspin
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: >
           ./gradlew --stacktrace
           :sendspin:testDebugUnitTest :sendspin:lintDebug
           :app:assembleGithubDebug :app:assembleGithubRelease
           -PinteropPython="$RUNNER_TEMP/venv/bin/python"
+
+      - name: Remove release key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
 
       - name: Upload APKs
         uses: actions/upload-artifact@v7
@@ -71,3 +90,27 @@ jobs:
             sendspin/build/reports/
             sendspin/build/test-results/
           if-no-files-found: ignore
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: vinyl-cast-apk
+          path: apk
+
+      # Release notes come from the annotated tag's message.
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -f apk/release/app-github-release.apk || { echo "release APK is missing or unsigned"; exit 1; }
+          cp apk/release/app-github-release.apk "vinyl-cast-${GITHUB_REF_NAME}.apk"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --title "Vinyl Cast $GITHUB_REF_NAME" --notes-from-tag --verify-tag \
+            "vinyl-cast-${GITHUB_REF_NAME}.apk"

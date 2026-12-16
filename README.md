@@ -154,6 +154,18 @@ The `playstore` flavor needs a `google-services.json` that is not in the reposit
 flavor. The GitHub Actions workflow in `.github/workflows/android.yml` builds both `github` APKs and runs
 the Sendspin tests on every push and pull request.
 
+#### Releases and signing
+
+Pushing a `v*` tag (an annotated tag; its message becomes the release notes) makes the workflow build,
+sign and attach `vinyl-cast-<tag>.apk` to a GitHub release. The release key comes from the repository
+secrets `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS` and
+`RELEASE_KEY_PASSWORD`. To sign locally, export `RELEASE_KEYSTORE_FILE` (path to the keystore) and the
+other three, then run `./gradlew :app:assembleGithubRelease`. Without them the release APK is unsigned.
+
+```sh
+git tag -a v1.4.1 -m "Release notes…" && git push origin v1.4.1
+```
+
 #### Sendspin tests
 
 `./gradlew :sendspin:testDebugUnitTest` runs the unit tests: FLAC encoder (decoded back bit-exactly),
