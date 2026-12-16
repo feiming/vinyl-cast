@@ -45,6 +45,7 @@ import tech.schober.vinylcast.audio.AudioVisualizer;
 import tech.schober.vinylcast.audio.ConvertAudioStreamProvider;
 import tech.schober.vinylcast.audio.NativeAudioEngine;
 import tech.schober.vinylcast.sendspin.SendspinManager;
+import tech.schober.vinylcast.sendspin.source.LiveInput;
 import tech.schober.vinylcast.server.HttpStreamServer;
 import tech.schober.vinylcast.server.HttpStreamServerImpl;
 import tech.schober.vinylcast.utils.VinylCastHelpers;
@@ -92,6 +93,9 @@ public class VinylCastService extends MediaBrowserServiceCompat {
     private AudioStreamProvider httpStreamProvider;
 
     private AudioVisualizer audioVisualizer;
+
+    private AudioRecordStreamProvider.RawAudioTap sendspinTap;
+    private AudioRecordStreamProvider.RawAudioTap liveInputTap;
     private CopyOnWriteArrayList<AudioVisualizer.AudioVisualizerListener> audioVisualizerListeners = new CopyOnWriteArrayList<>();
 
     private AudioManager.OnAudioFocusChangeListener audioFocusChangeListener;
@@ -304,6 +308,7 @@ public class VinylCastService extends MediaBrowserServiceCompat {
         }
 
         startSendspin();
+        startLiveInput();
 
         //startAudioRecognition();
 
@@ -334,6 +339,7 @@ public class VinylCastService extends MediaBrowserServiceCompat {
         unregisterForBecomingNoisy();
         abandonAudioFocus();
         stopAudioRecognition();
+        stopLiveInput();
         stopSendspin();
         stopHttpServer();
         stopAudioVisualizer();
@@ -489,7 +495,8 @@ public class VinylCastService extends MediaBrowserServiceCompat {
                     latencyMs,
                     codec,
                     acceptInbound);
-            audioRecordStreamProvider.setRawAudioTap(sendspin::writePcm16);
+            sendspinTap = sendspin::writePcm16;
+            audioRecordStreamProvider.addRawAudioTap(sendspinTap);
         } catch (Exception e) {
             Timber.e(e, "Failed to start Sendspin");
             sendspin.stop();
@@ -497,10 +504,45 @@ public class VinylCastService extends MediaBrowserServiceCompat {
     }
 
     private void stopSendspin() {
-        if (audioRecordStreamProvider != null) {
-            audioRecordStreamProvider.setRawAudioTap(null);
+        if (audioRecordStreamProvider != null && sendspinTap != null) {
+            audioRecordStreamProvider.removeRawAudioTap(sendspinTap);
         }
+        sendspinTap = null;
         SendspinManager.get(this).stop();
+    }
+
+    private boolean isLiveInputEnabled() {
+        return PreferenceManager.getDefaultSharedPreferences(this).getBoolean(
+                getString(R.string.prefs_key_live_input_enabled),
+                Boolean.parseBoolean(getString(R.string.prefs_default_live_input_enabled)));
+    }
+
+    /**
+     * Offers the capture to Music Assistant (or another Sendspin server) as a live input, alongside
+     * Cast and the Sendspin speakers. The server decides when to pull the audio.
+     */
+    private void startLiveInput() {
+        if (!isLiveInputEnabled() || audioRecordStreamProvider == null) {
+            return;
+        }
+        SendspinManager sendspin = SendspinManager.get(this);
+        try {
+            sendspin.startLiveInput(audioRecordStreamProvider.getSampleRate(), audioRecordStreamProvider.getChannelCount());
+            LiveInput liveInput = sendspin.getLiveInput();
+            liveInputTap = liveInput::writePcm16;
+            audioRecordStreamProvider.addRawAudioTap(liveInputTap);
+        } catch (Exception e) {
+            Timber.e(e, "Failed to start the live input");
+            sendspin.stopLiveInput();
+        }
+    }
+
+    private void stopLiveInput() {
+        if (audioRecordStreamProvider != null && liveInputTap != null) {
+            audioRecordStreamProvider.removeRawAudioTap(liveInputTap);
+        }
+        liveInputTap = null;
+        SendspinManager.get(this).stopLiveInput();
     }
 
     private boolean startAudioVisualizer(

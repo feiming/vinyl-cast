@@ -33,6 +33,7 @@ import tech.schober.vinylcast.VinylCastService;
 import tech.schober.vinylcast.audio.AudioVisualizer;
 import tech.schober.vinylcast.sendspin.SendspinManager;
 import tech.schober.vinylcast.sendspin.SendspinPlayer;
+import tech.schober.vinylcast.sendspin.source.LiveInputStatus;
 import tech.schober.vinylcast.ui.VinylCastActivity;
 import tech.schober.vinylcast.ui.sendspin.SendspinActivity;
 import tech.schober.vinylcast.ui.settings.SettingsActivity;
@@ -49,7 +50,7 @@ import static tech.schober.vinylcast.VinylCastService.STATUS_READY;
 import static tech.schober.vinylcast.VinylCastService.STATUS_RECORDING;
 import static tech.schober.vinylcast.VinylCastService.STATUS_STOPPED;
 
-public class MainActivity extends VinylCastActivity implements VinylCastService.VinylCastServiceListener, AudioVisualizer.AudioVisualizerListener, SendspinManager.Listener {
+public class MainActivity extends VinylCastActivity implements VinylCastService.VinylCastServiceListener, AudioVisualizer.AudioVisualizerListener, SendspinManager.Listener, SendspinManager.LiveInputListener {
     private static final String TAG = "MainActivity";
 
     private static final int RECORD_REQUEST_CODE = 1;
@@ -64,6 +65,7 @@ public class MainActivity extends VinylCastActivity implements VinylCastService.
 
     private boolean isServiceRecording = false;
     private String lastStatusMessage = "";
+    private LiveInputStatus liveInputStatus;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -116,6 +118,7 @@ public class MainActivity extends VinylCastActivity implements VinylCastService.
         Timber.d("onStart");
         super.onStart();
         SendspinManager.get(this).addListener(this);
+        SendspinManager.get(this).addLiveInputListener(this);
     }
 
     @Override
@@ -134,6 +137,7 @@ public class MainActivity extends VinylCastActivity implements VinylCastService.
     protected void onStop() {
         Timber.d("onStop");
         SendspinManager.get(this).removeListener(this);
+        SendspinManager.get(this).removeLiveInputListener(this);
         super.onStop();
     }
 
@@ -141,6 +145,34 @@ public class MainActivity extends VinylCastActivity implements VinylCastService.
     public void onPlayersChanged(List<SendspinPlayer> players) {
         // refresh the Sendspin line of the status text
         runOnUiThread(new UpdateStatusRunnable(lastStatusMessage));
+    }
+
+    @Override
+    public void onLiveInputChanged(LiveInputStatus status) {
+        liveInputStatus = status;
+        runOnUiThread(new UpdateStatusRunnable(lastStatusMessage));
+    }
+
+    private String liveInputStatusLine() {
+        LiveInputStatus status = liveInputStatus;
+        if (!isServiceRecording || status == null) {
+            return null;
+        }
+        String server = status.getServerName() != null ? status.getServerName() : getString(R.string.live_input_server_unknown);
+        switch (status.getState()) {
+            case WAITING:
+                return getString(R.string.live_input_status_waiting);
+            case NEEDS_PAIRING:
+                return getString(R.string.live_input_status_needs_pairing);
+            case PAIRING:
+                return getString(R.string.live_input_status_pairing);
+            case CONNECTED:
+                return getString(R.string.live_input_status_connected, server);
+            case STREAMING:
+                return getString(R.string.live_input_status_streaming, server);
+            default:
+                return null;
+        }
     }
 
     private String sendspinStatusLine() {
@@ -366,9 +398,14 @@ public class MainActivity extends VinylCastActivity implements VinylCastService.
         @Override
         public void run() {
             lastStatusMessage = status;
-            String sendspinLine = sendspinStatusLine();
+            StringBuilder text = new StringBuilder(status);
+            for (String line : new String[]{sendspinStatusLine(), liveInputStatusLine()}) {
+                if (line != null) {
+                    text.append('\n').append(line);
+                }
+            }
             statusText.setVisibility(View.VISIBLE);
-            statusText.setText(sendspinLine == null ? status : status + "\n" + sendspinLine);
+            statusText.setText(text);
         }
     }
 }

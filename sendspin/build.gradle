@@ -28,6 +28,8 @@ android {
                 //   ./gradlew :sendspin:testDebugUnitTest -PinteropPython=/path/to/venv/bin/python
                 systemProperty 'interop.python', project.findProperty('interopPython') ?: ''
                 systemProperty 'interop.script', rootProject.file('interop/interop_player.py').absolutePath
+                systemProperty 'interop.sourceScript', rootProject.file('interop/interop_source_server.py').absolutePath
+                systemProperty 'interop.sourceCodec', project.findProperty('interopSourceCodec') ?: ''
                 maxHeapSize = '1g'
             }
         }

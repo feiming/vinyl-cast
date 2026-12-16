@@ -22,6 +22,7 @@ object Protocol {
 
     const val ROLE_PLAYER = "player@v1"
     const val ROLE_METADATA = "metadata@v1"
+    const val ROLE_SOURCE = "source@v1"
 
     const val ACTIVITY_PLAYBACK = "playback"
     const val ACTIVITY_PAIRING = "pairing"
@@ -29,6 +30,9 @@ object Protocol {
 
     /** Binary message type for player audio chunks. */
     const val BINARY_PLAYER_AUDIO = 4
+
+    /** Binary message type for source audio chunks (client to server). */
+    const val BINARY_SOURCE_AUDIO = 12
 
     object Codec {
         const val PCM = "pcm"

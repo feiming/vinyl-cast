@@ -117,6 +117,49 @@ internal object NoiseHash {
     }
 }
 
+/** Noise SymmetricState for Sendspin's suites: the handshake hash, chaining key and current cipher. */
+internal class SymmetricState(private val suite: NoiseSuite, prologue: ByteArray) {
+    var h: ByteArray
+        private set
+    private var ck: ByteArray
+    private var k: CipherState? = null
+
+    init {
+        val name = suite.protocolName.toByteArray(Charsets.US_ASCII)
+        h = if (name.size <= 32) name.copyOf(32) else NoiseHash.sha256(name)
+        ck = h.copyOf()
+        mixHash(prologue)
+    }
+
+    fun mixHash(data: ByteArray) { h = NoiseHash.sha256(h, data) }
+
+    fun mixKey(ikm: ByteArray) {
+        val (newCk, tempK) = NoiseHash.hkdf(ck, ikm, 2)
+        ck = newCk; k = CipherState(suite, tempK)
+    }
+
+    fun mixKeyAndHash(ikm: ByteArray) {
+        val (newCk, tempH, tempK) = NoiseHash.hkdf(ck, ikm, 3)
+        ck = newCk; mixHash(tempH); k = CipherState(suite, tempK)
+    }
+
+    fun encryptAndHash(plaintext: ByteArray): ByteArray {
+        val c = k?.encrypt(h, plaintext) ?: plaintext
+        mixHash(c); return c
+    }
+
+    fun decryptAndHash(ciphertext: ByteArray): ByteArray {
+        val p = k?.decrypt(h, ciphertext) ?: ciphertext
+        mixHash(ciphertext); return p
+    }
+
+    /** The two transport keys: first for initiator-to-responder, second for responder-to-initiator. */
+    fun split(): Pair<ByteArray, ByteArray> {
+        val (k1, k2) = NoiseHash.hkdf(ck, ByteArray(0), 2)
+        return k1 to k2
+    }
+}
+
 /**
  * Initiator (server) side of the Noise `KKpsk2` handshake used by Sendspin:
  *
@@ -136,14 +179,11 @@ class KKpsk2Initiator(
     private val suite: NoiseSuite,
     private val localStaticPrivate: ByteArray,
     private val remoteStaticPublic: ByteArray,
-    private val prologue: ByteArray,
+    prologue: ByteArray,
     private val psk: ByteArray,
     val ephemeralPrivate: ByteArray = X25519.generatePrivateKey(),
 ) {
-    private var h: ByteArray
-    private var ck: ByteArray
-    private var k: CipherState? = null
-    private val localStaticPublic = X25519.publicKey(localStaticPrivate)
+    private val ss = SymmetricState(suite, prologue)
     private val ephemeralPublic = X25519.publicKey(ephemeralPrivate)
     private var step = 0
 
@@ -151,44 +191,18 @@ class KKpsk2Initiator(
 
     init {
         require(psk.size == 32)
-        val name = suite.protocolName.toByteArray(Charsets.US_ASCII)
-        h = if (name.size <= 32) name.copyOf(32) else NoiseHash.sha256(name)
-        ck = h.copyOf()
-        mixHash(prologue)
-        mixHash(localStaticPublic)  // -> s
-        mixHash(remoteStaticPublic) // <- s
-    }
-
-    private fun mixHash(data: ByteArray) { h = NoiseHash.sha256(h, data) }
-
-    private fun mixKey(ikm: ByteArray) {
-        val (newCk, tempK) = NoiseHash.hkdf(ck, ikm, 2)
-        ck = newCk; k = CipherState(suite, tempK)
-    }
-
-    private fun mixKeyAndHash(ikm: ByteArray) {
-        val (newCk, tempH, tempK) = NoiseHash.hkdf(ck, ikm, 3)
-        ck = newCk; mixHash(tempH); k = CipherState(suite, tempK)
-    }
-
-    private fun encryptAndHash(plaintext: ByteArray): ByteArray {
-        val c = k?.encrypt(h, plaintext) ?: plaintext
-        mixHash(c); return c
-    }
-
-    private fun decryptAndHash(ciphertext: ByteArray): ByteArray {
-        val p = k?.decrypt(h, ciphertext) ?: ciphertext
-        mixHash(ciphertext); return p
+        ss.mixHash(X25519.publicKey(localStaticPrivate)) // -> s
+        ss.mixHash(remoteStaticPublic) // <- s
     }
 
     /** Message 1: e, es, ss + payload. */
     fun writeMessage1(payload: ByteArray): ByteArray {
         check(step == 0); step = 1
-        mixHash(ephemeralPublic)
-        mixKey(ephemeralPublic) // psk handshakes also MixKey(e)
-        mixKey(X25519.sharedSecret(ephemeralPrivate, remoteStaticPublic)) // es
-        mixKey(X25519.sharedSecret(localStaticPrivate, remoteStaticPublic)) // ss
-        return ephemeralPublic + encryptAndHash(payload)
+        ss.mixHash(ephemeralPublic)
+        ss.mixKey(ephemeralPublic) // psk handshakes also MixKey(e)
+        ss.mixKey(X25519.sharedSecret(ephemeralPrivate, remoteStaticPublic)) // es
+        ss.mixKey(X25519.sharedSecret(localStaticPrivate, remoteStaticPublic)) // ss
+        return ephemeralPublic + ss.encryptAndHash(payload)
     }
 
     /** Message 2: e, ee, se, psk. Returns the decrypted payload and the transport cipher states. */
@@ -196,15 +210,65 @@ class KKpsk2Initiator(
         check(step == 1); step = 2
         if (message.size < 32 + 16) throw NoiseException("message 2 too short")
         val re = message.copyOfRange(0, 32)
-        mixHash(re)
-        mixKey(re)
-        mixKey(X25519.sharedSecret(ephemeralPrivate, re)) // ee
-        mixKey(X25519.sharedSecret(localStaticPrivate, re)) // se (initiator static, responder ephemeral)
-        mixKeyAndHash(psk)
-        val payload = decryptAndHash(message.copyOfRange(32, message.size))
-        val (k1, k2) = NoiseHash.hkdf(ck, ByteArray(0), 2)
-        handshakeHash = h.copyOf()
-        return payload to TransportKeys(send = CipherState(suite, k1), receive = CipherState(suite, k2), handshakeHash = h.copyOf())
+        ss.mixHash(re)
+        ss.mixKey(re)
+        ss.mixKey(X25519.sharedSecret(ephemeralPrivate, re)) // ee
+        ss.mixKey(X25519.sharedSecret(localStaticPrivate, re)) // se (initiator static, responder ephemeral)
+        ss.mixKeyAndHash(psk)
+        val payload = ss.decryptAndHash(message.copyOfRange(32, message.size))
+        val (k1, k2) = ss.split()
+        handshakeHash = ss.h.copyOf()
+        return payload to TransportKeys(send = CipherState(suite, k1), receive = CipherState(suite, k2), handshakeHash = ss.h.copyOf())
+    }
+}
+
+/**
+ * Responder (client) side of `KKpsk2`. Sendspin clients are always the responder, whichever side
+ * opened the WebSocket. The PSK is chosen only after [readMessage1]: message 1's payload carries the
+ * `psk_id` that selects it, and is readable before any PSK is mixed in.
+ */
+class KKpsk2Responder(
+    private val suite: NoiseSuite,
+    private val localStaticPrivate: ByteArray,
+    private val remoteStaticPublic: ByteArray,
+    prologue: ByteArray,
+    private val ephemeralPrivate: ByteArray = X25519.generatePrivateKey(),
+) {
+    private val ss = SymmetricState(suite, prologue)
+    private var re: ByteArray? = null
+    private var step = 0
+
+    init {
+        ss.mixHash(remoteStaticPublic) // -> s (initiator's static)
+        ss.mixHash(X25519.publicKey(localStaticPrivate)) // <- s
+    }
+
+    /** Message 1: e, es, ss. Returns the decrypted payload. */
+    fun readMessage1(message: ByteArray): ByteArray {
+        check(step == 0); step = 1
+        if (message.size < 32 + 16) throw NoiseException("message 1 too short")
+        val e = message.copyOfRange(0, 32)
+        re = e
+        ss.mixHash(e)
+        ss.mixKey(e)
+        ss.mixKey(X25519.sharedSecret(localStaticPrivate, e)) // es (initiator ephemeral, responder static)
+        ss.mixKey(X25519.sharedSecret(localStaticPrivate, remoteStaticPublic)) // ss
+        return ss.decryptAndHash(message.copyOfRange(32, message.size))
+    }
+
+    /** Message 2: e, ee, se, psk + payload. Returns the message and the transport cipher states. */
+    fun writeMessage2(payload: ByteArray, psk: ByteArray): Pair<ByteArray, TransportKeys> {
+        check(step == 1); step = 2
+        require(psk.size == 32)
+        val ephemeralPublic = X25519.publicKey(ephemeralPrivate)
+        ss.mixHash(ephemeralPublic)
+        ss.mixKey(ephemeralPublic)
+        ss.mixKey(X25519.sharedSecret(ephemeralPrivate, re!!)) // ee
+        ss.mixKey(X25519.sharedSecret(ephemeralPrivate, remoteStaticPublic)) // se
+        ss.mixKeyAndHash(psk)
+        val message = ephemeralPublic + ss.encryptAndHash(payload)
+        val (k1, k2) = ss.split()
+        return message to TransportKeys(send = CipherState(suite, k2), receive = CipherState(suite, k1), handshakeHash = ss.h.copyOf())
     }
 }
 

@@ -1,6 +1,9 @@
 package tech.schober.vinylcast.ui.settings;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.media.AudioDeviceInfo;
@@ -8,10 +11,13 @@ import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.PersistableBundle;
+import android.widget.Toast;
 
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AlertDialog;
 import androidx.preference.CheckBoxPreference;
+import androidx.preference.EditTextPreference;
 import androidx.preference.ListPreference;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
@@ -34,6 +40,8 @@ import tech.schober.vinylcast.audio.AudioRecordStreamProvider;
 import tech.schober.vinylcast.audio.AudioStreamProvider;
 import tech.schober.vinylcast.audio.ConvertAudioStreamProvider;
 import tech.schober.vinylcast.audio.NativeAudioEngine;
+import tech.schober.vinylcast.sendspin.SendspinManager;
+import tech.schober.vinylcast.sendspin.source.LiveInput;
 import tech.schober.vinylcast.server.HttpClient;
 import tech.schober.vinylcast.ui.sendspin.SendspinActivity;
 import tech.schober.vinylcast.server.HttpStreamServer;
@@ -194,8 +202,63 @@ public class SettingsFragment extends PreferenceFragmentCompat implements Servic
             );
         }
 
+        setUpLiveInputPreferences();
+
         // set initial state of dynamic preferences
         updateDynamicPreferences();
+    }
+
+    private void setUpLiveInputPreferences() {
+        LiveInput liveInput = SendspinManager.get(requireContext()).getLiveInput();
+
+        EditTextPreference namePref = findPreference(R.string.prefs_key_live_input_name);
+        if (namePref != null) {
+            // stored with the live input's credentials: the server can rename it too
+            namePref.setText(liveInput.getInputName());
+            namePref.setOnPreferenceChangeListener((preference, newValue) -> {
+                String name = newValue.toString().trim();
+                if (name.isEmpty()) {
+                    return false;
+                }
+                liveInput.setInputName(name);
+                ((EditTextPreference) preference).setText(liveInput.getInputName());
+                return false; // not persisted in the default preferences
+            });
+        }
+
+        Preference tokenPref = findPreference(R.string.prefs_key_live_input_token);
+        if (tokenPref != null) {
+            tokenPref.setOnPreferenceClickListener(preference -> {
+                ClipboardManager clipboard = (ClipboardManager) requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                ClipData clip = ClipData.newPlainText(getString(R.string.prefs_title_live_input_token), liveInput.getPairingToken());
+                if (Build.VERSION.SDK_INT >= 24) {
+                    // keep the token out of clipboard previews (honored from Android 13)
+                    PersistableBundle extras = new PersistableBundle();
+                    extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                    clip.getDescription().setExtras(extras);
+                }
+                clipboard.setPrimaryClip(clip);
+                if (Build.VERSION.SDK_INT < 33) {
+                    Toast.makeText(requireContext(), R.string.live_input_token_copied, Toast.LENGTH_SHORT).show();
+                }
+                return true;
+            });
+        }
+
+        Preference forgetPref = findPreference(R.string.prefs_key_live_input_forget);
+        if (forgetPref != null) {
+            forgetPref.setOnPreferenceClickListener(preference -> {
+                new AlertDialog.Builder(requireContext())
+                        .setMessage(R.string.live_input_forget_confirm)
+                        .setPositiveButton(R.string.button_forget, (dialog, which) -> {
+                            liveInput.forgetPairings();
+                            Toast.makeText(requireContext(), R.string.live_input_forget_done, Toast.LENGTH_SHORT).show();
+                        })
+                        .setNegativeButton(R.string.button_cancel, null)
+                        .show();
+                return true;
+            });
+        }
     }
 
     @Override

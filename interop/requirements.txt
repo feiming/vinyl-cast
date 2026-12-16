@@ -1,3 +1,4 @@
-aiosendspin==14.0.0
+aiosendspin[server]==14.0.0
+av==19.0.2
 numpy==2.5.5
 soundfile==0.14.0

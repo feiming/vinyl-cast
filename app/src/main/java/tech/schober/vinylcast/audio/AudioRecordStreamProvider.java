@@ -33,7 +33,7 @@ public class AudioRecordStreamProvider implements AudioStreamProvider {
     }
 
     protected int bufferSize;
-    private volatile RawAudioTap rawAudioTap;
+    private final CopyOnWriteArrayList<RawAudioTap> rawAudioTaps = new CopyOnWriteArrayList<>();
     private CopyOnWriteArrayList<OutputStream> nativeAudioWriteStreams = new CopyOnWriteArrayList<>();
 
     public AudioRecordStreamProvider(int recordingDeviceId, int playbackDeviceId, boolean lowLatency, int bufferSize) {
@@ -58,8 +58,7 @@ public class AudioRecordStreamProvider implements AudioStreamProvider {
             @Override
             public void onAudioData(byte[] audioData) {
                 //Log.v(TAG, "audioData.length: " + audioData.length);
-                RawAudioTap tap = rawAudioTap;
-                if (tap != null) {
+                for (RawAudioTap tap : rawAudioTaps) {
                     tap.onRawAudio(audioData);
                 }
                 for (OutputStream writeStream : nativeAudioWriteStreams) {
@@ -81,13 +80,17 @@ public class AudioRecordStreamProvider implements AudioStreamProvider {
         return NativeAudioEngine.startRecording();
     }
 
-    public void setRawAudioTap(RawAudioTap tap) {
-        rawAudioTap = tap;
+    public void addRawAudioTap(RawAudioTap tap) {
+        rawAudioTaps.addIfAbsent(tap);
+    }
+
+    public void removeRawAudioTap(RawAudioTap tap) {
+        rawAudioTaps.remove(tap);
     }
 
     public boolean stop() {
         Log.d(TAG, "stop");
-        rawAudioTap = null;
+        rawAudioTaps.clear();
 
         try {
             for (OutputStream writeStream : nativeAudioWriteStreams) {

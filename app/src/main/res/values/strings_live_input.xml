@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="prefs_key_category_live_input" translatable="false">category_live_input</string>
+    <string name="prefs_title_category_live_input">Music Assistant live input</string>
+    <string name="prefs_key_live_input_enabled" translatable="false">live_input_enabled</string>
+    <string name="prefs_title_live_input_enabled">Offer the record as a live input</string>
+    <string name="prefs_summary_live_input_enabled">While casting, Music Assistant can play the record on any of its speakers and groups</string>
+    <string name="prefs_default_live_input_enabled" translatable="false">false</string>
+    <string name="prefs_key_live_input_name" translatable="false">live_input_name</string>
+    <string name="prefs_title_live_input_name">Input name</string>
+    <string name="prefs_key_live_input_token" translatable="false">live_input_token</string>
+    <string name="prefs_title_live_input_token">Pairing token</string>
+    <string name="prefs_summary_live_input_token">Tap to copy, then enter it in Music Assistant to pair with Vinyl Cast. Keep it private: anyone with it can pair.</string>
+    <string name="prefs_key_live_input_forget" translatable="false">live_input_forget</string>
+    <string name="prefs_title_live_input_forget">Forget paired servers</string>
+    <string name="prefs_summary_live_input_forget">Servers have to pair again with the pairing token</string>
+    <string name="live_input_forget_confirm">Forget every server Vinyl Cast is paired with?</string>
+    <string name="live_input_forget_done">Paired servers forgotten</string>
+    <string name="live_input_token_copied">Pairing token copied</string>
+    <string name="button_forget">Forget</string>
+    <string name="button_cancel">Cancel</string>
+
+    <string name="live_input_status_waiting">Music Assistant: waiting for it to connect</string>
+    <string name="live_input_status_needs_pairing">Music Assistant: pair with the token from Settings</string>
+    <string name="live_input_status_pairing">Music Assistant: pairing…</string>
+    <string name="live_input_status_connected">Music Assistant: connected to %1$s</string>
+    <string name="live_input_status_streaming">Music Assistant: playing through %1$s</string>
+    <string name="live_input_server_unknown">server</string>
+</resources>

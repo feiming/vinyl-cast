@@ -9,6 +9,7 @@ import tech.schober.vinylcast.sendspin.protocol.Protocol
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.net.Inet6Address
+import java.net.NetworkInterface
 import java.util.ArrayDeque
 
 /** A Sendspin player found via mDNS. [key] is the stable mDNS service instance name. */
@@ -28,6 +29,8 @@ data class DiscoveredPlayer(
 
 /**
  * mDNS: browses for players (`_sendspin._tcp`) and advertises this server (`_sendspin-server._tcp`).
+ * When the live input runs, also advertises Vinyl Cast itself as a client (`_sendspin._tcp`), which
+ * the player browser then skips.
  */
 class Discovery(context: Context) {
     private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -39,6 +42,8 @@ class Discovery(context: Context) {
 
     private var browsing: NsdManager.DiscoveryListener? = null
     private var registration: NsdManager.RegistrationListener? = null
+    private var clientRegistration: NsdManager.RegistrationListener? = null
+    @Volatile private var ownClientPort = 0
 
     private val resolveQueue = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
@@ -100,6 +105,52 @@ class Discovery(context: Context) {
         releaseMulticastIfIdle()
     }
 
+    /** Advertises Vinyl Cast as a Sendspin client (the live input) for servers to connect to. */
+    @Synchronized
+    fun advertiseClient(clientName: String, port: Int) {
+        if (clientRegistration != null) return
+        acquireMulticast()
+        ownClientPort = port
+        val info = NsdServiceInfo().apply {
+            serviceName = clientName
+            serviceType = Protocol.CLIENT_SERVICE_TYPE
+            setPort(port)
+            setAttribute("path", Protocol.DEFAULT_PATH)
+            setAttribute("name", clientName)
+        }
+        val listener = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(info: NsdServiceInfo) { Log.i(TAG, "advertised live input ${info.serviceName}") }
+            override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) {
+                Log.w(TAG, "live input advertise failed $errorCode")
+            }
+            override fun onServiceUnregistered(info: NsdServiceInfo) {}
+            override fun onUnregistrationFailed(info: NsdServiceInfo, errorCode: Int) {}
+        }
+        clientRegistration = listener
+        nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+    }
+
+    @Synchronized
+    fun stopAdvertisingClient() {
+        clientRegistration?.let { try { nsd.unregisterService(it) } catch (_: Exception) {} }
+        clientRegistration = null
+        ownClientPort = 0
+        _players.value = _players.value.filterValues { !isOwnClient(it.host, it.port) }
+        releaseMulticastIfIdle()
+    }
+
+    /** Our own live input, seen through mDNS: one of this device's addresses on the advertised port. */
+    private fun isOwnClient(host: String, port: Int): Boolean {
+        if (ownClientPort == 0 || port != ownClientPort) return false
+        return try {
+            NetworkInterface.getNetworkInterfaces().asSequence()
+                .flatMap { it.inetAddresses.asSequence() }
+                .any { it.hostAddress?.substringBefore('%') == host }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     // NsdManager.resolveService only handles one request at a time on older Android versions.
     @Synchronized
     private fun enqueueResolve(info: NsdServiceInfo) {
@@ -131,6 +182,7 @@ class Discovery(context: Context) {
         val address = info.host ?: return
         if (address.isLoopbackAddress || address.isAnyLocalAddress) return
         val host = if (address is Inet6Address) address.hostAddress!!.substringBefore('%') else address.hostAddress!!
+        if (isOwnClient(host, info.port)) return
         val attrs = info.attributes.mapValues { (_, v) -> v?.toString(Charsets.UTF_8) }
         var path = attrs["path"] ?: Protocol.DEFAULT_PATH
         if (!path.startsWith("/") || path.startsWith("//")) path = Protocol.DEFAULT_PATH
@@ -153,7 +205,7 @@ class Discovery(context: Context) {
     }
 
     private fun releaseMulticastIfIdle() {
-        if (browsing == null && registration == null) {
+        if (browsing == null && registration == null && clientRegistration == null) {
             multicastLock?.let { if (it.isHeld) it.release() }
             multicastLock = null
         }

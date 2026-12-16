@@ -29,6 +29,11 @@ import tech.schober.vinylcast.sendspin.server.SessionPhase
 import tech.schober.vinylcast.sendspin.server.SessionSecurity
 import tech.schober.vinylcast.sendspin.server.SessionSnapshot
 import tech.schober.vinylcast.sendspin.server.StreamParams
+import tech.schober.vinylcast.sendspin.source.ClientIdentity
+import tech.schober.vinylcast.sendspin.source.LiveInput
+import tech.schober.vinylcast.sendspin.source.LiveInputStatus
+import tech.schober.vinylcast.sendspin.source.SourceMessages
+import tech.schober.vinylcast.sendspin.source.SourceStore
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -109,6 +114,57 @@ class SendspinManager private constructor(context: Context) {
     private val outbound = OutboundConnections(server, scope)
     private var inbound: InboundServer? = null
     private var wifiLock: WifiManager.WifiLock? = null
+
+    /** Vinyl Cast as a Sendspin source client: a live input for Music Assistant. */
+    val liveInput: LiveInput by lazy {
+        val version = try {
+            @Suppress("DEPRECATION")
+            app.packageManager.getPackageInfo(app.packageName, 0).versionName
+        } catch (_: Exception) { null }
+        LiveInput(
+            PrefsSourceStore(app),
+            serverName,
+            SourceMessages.DeviceInfo(Build.MODEL, Build.MANUFACTURER, version),
+            object : LiveInput.Advertiser {
+                override fun advertise(name: String, port: Int) = discovery.advertiseClient(name, port)
+                override fun stopAdvertising() = discovery.stopAdvertisingClient()
+            },
+        )
+    }
+
+    /** Receives live input status on the main thread. */
+    fun interface LiveInputListener {
+        fun onLiveInputChanged(status: LiveInputStatus)
+    }
+
+    private val liveInputListeners = CopyOnWriteArrayList<LiveInputListener>()
+    private val liveInputCollector by lazy {
+        scope.launch {
+            liveInput.status.collect { status -> main.post { for (l in liveInputListeners) l.onLiveInputChanged(status) } }
+        }
+    }
+
+    fun addLiveInputListener(listener: LiveInputListener) {
+        liveInputListeners.add(listener)
+        liveInputCollector
+        val current = liveInput.status.value
+        main.post { listener.onLiveInputChanged(current) }
+    }
+
+    fun removeLiveInputListener(listener: LiveInputListener) { liveInputListeners.remove(listener) }
+
+    /** Starts the live input for a capture of [sampleRate] Hz and [channels] channels. */
+    @Synchronized
+    fun startLiveInput(sampleRate: Int, channels: Int) {
+        liveInput.start(sampleRate, channels)
+        acquireWifiLock()
+    }
+
+    @Synchronized
+    fun stopLiveInput() {
+        liveInput.stop()
+        if (!isStreaming) releaseWifiLock()
+    }
 
     private val selected = MutableStateFlow(prefs.getStringSet("selected_players", emptySet())!!.toSet())
     private val listeners = CopyOnWriteArrayList<Listener>()
@@ -211,7 +267,7 @@ class SendspinManager private constructor(context: Context) {
         }
         inbound = null
         discovery.stopAdvertising()
-        releaseWifiLock()
+        if (!liveInput.isRunning) releaseWifiLock()
     }
 
     /**
@@ -319,4 +375,54 @@ internal class PrefsPairingStore(context: Context) : PairingStore {
     override fun stagePairingPsk(clientId: String, psk: ByteArray) = put("pr:$clientId", psk)
     override fun clearPairingPsk(clientId: String) { prefs.edit().remove("pr:$clientId").commit() }
     override fun forget(clientId: String) { prefs.edit().remove("lt:$clientId").remove("pr:$clientId").commit() }
+}
+
+/** The live input's identity, pairing PSK and pairing records, in private SharedPreferences. */
+internal class PrefsSourceStore(context: Context) : SourceStore {
+    private val prefs = context.getSharedPreferences("sendspin_source", Context.MODE_PRIVATE)
+
+    override val identity: ClientIdentity = ClientIdentity(loadOrCreate("identity_key"))
+    override val pairingPsk: ByteArray = loadOrCreate("pairing_psk")
+
+    private fun loadOrCreate(key: String): ByteArray =
+        prefs.getString(key, null)?.let { SendspinKeys.b64urlDecode(it) }
+            ?: SourceStore.randomKey().also { prefs.edit().putString(key, SendspinKeys.b64url(it)).commit() }
+
+    // Records are "lt:<server_id>" -> PSK, with "used:<server_id>" -> last use, for eviction.
+    @Synchronized
+    override fun records(): Map<String, ByteArray> = prefs.all.keys.filter { it.startsWith("lt:") }
+        .associate { it.removePrefix("lt:") to SendspinKeys.b64urlDecode(prefs.getString(it, "")!!) }
+
+    // commit(), not apply(): the record must be on disk before the server learns pairing succeeded.
+    @Synchronized
+    override fun storeRecord(serverId: String, psk: ByteArray, inUse: Set<String>) {
+        val edit = prefs.edit()
+        val others = records().keys - serverId
+        if (others.size >= SourceStore.RECORD_CAPACITY) {
+            others.filter { it !in inUse }.minByOrNull { prefs.getLong("used:$it", 0) }?.let {
+                edit.remove("lt:$it").remove("used:$it")
+            }
+        }
+        edit.putString("lt:$serverId", SendspinKeys.b64url(psk)).putLong("used:$serverId", System.currentTimeMillis()).commit()
+    }
+
+    @Synchronized
+    override fun removeRecord(serverId: String) { prefs.edit().remove("lt:$serverId").remove("used:$serverId").commit() }
+
+    @Synchronized
+    override fun removeAllRecords() {
+        val edit = prefs.edit()
+        prefs.all.keys.filter { it.startsWith("lt:") || it.startsWith("used:") }.forEach { edit.remove(it) }
+        edit.remove("last_playback_server").commit()
+    }
+
+    override fun touchRecord(serverId: String) { prefs.edit().putLong("used:$serverId", System.currentTimeMillis()).apply() }
+
+    override var lastPlaybackServer: String?
+        get() = prefs.getString("last_playback_server", null)
+        set(value) { prefs.edit().putString("last_playback_server", value).apply() }
+
+    override var inputName: String
+        get() = prefs.getString("input_name", null) ?: "Record player"
+        set(value) { prefs.edit().putString("input_name", value).apply() }
 }

@@ -127,6 +127,42 @@
     </PreferenceCategory>
 
     <PreferenceCategory
+        app:key="@string/prefs_key_category_live_input"
+        app:title="@string/prefs_title_category_live_input"
+        app:iconSpaceReserved="false" >
+
+        <SwitchPreferenceCompat
+            app:key="@string/prefs_key_live_input_enabled"
+            app:title="@string/prefs_title_live_input_enabled"
+            app:summary="@string/prefs_summary_live_input_enabled"
+            app:defaultValue="@string/prefs_default_live_input_enabled"
+            app:iconSpaceReserved="false" />
+
+        <EditTextPreference
+            app:key="@string/prefs_key_live_input_name"
+            app:title="@string/prefs_title_live_input_name"
+            app:persistent="false"
+            app:useSimpleSummaryProvider="true"
+            app:dependency="@string/prefs_key_live_input_enabled"
+            app:iconSpaceReserved="false" />
+
+        <Preference
+            app:key="@string/prefs_key_live_input_token"
+            app:title="@string/prefs_title_live_input_token"
+            app:summary="@string/prefs_summary_live_input_token"
+            app:dependency="@string/prefs_key_live_input_enabled"
+            app:iconSpaceReserved="false" />
+
+        <Preference
+            app:key="@string/prefs_key_live_input_forget"
+            app:title="@string/prefs_title_live_input_forget"
+            app:summary="@string/prefs_summary_live_input_forget"
+            app:dependency="@string/prefs_key_live_input_enabled"
+            app:iconSpaceReserved="false" />
+
+    </PreferenceCategory>
+
+    <PreferenceCategory
         app:key="@string/prefs_key_category_about"
         app:title="@string/prefs_title_category_about"
         app:iconSpaceReserved="false" >
