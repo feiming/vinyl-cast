@@ -111,6 +111,9 @@ jobs:
         run: |
           test -f apk/release/app-github-release.apk || { echo "release APK is missing or unsigned"; exit 1; }
           cp apk/release/app-github-release.apk "vinyl-cast-${GITHUB_REF_NAME}.apk"
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq .message > notes.md \
+            || echo "Vinyl Cast $GITHUB_REF_NAME" > notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --title "Vinyl Cast $GITHUB_REF_NAME" --notes-from-tag --verify-tag \
+            --title "Vinyl Cast $GITHUB_REF_NAME" --notes-file notes.md --verify-tag \
             "vinyl-cast-${GITHUB_REF_NAME}.apk"
